@@ -22,8 +22,7 @@ const sc = small.getContext("2d", {
     willReadFrequently: true
 });
 
-
-// 1. FARBEN UMWANDELN
+// 1. FARBEN
 
 function hsv(r, g, b) {
     r /= 255;
@@ -60,8 +59,7 @@ function distance(a, b) {
     );
 }
 
-
-// 2. FARBEN SPEICHERN
+// 2. SPEICHERN
 
 function save() {
     try {
@@ -86,15 +84,13 @@ document.getElementById("colors").textContent =
 document.querySelectorAll(".version")
     .forEach((e,i) => {
         if(i) e.textContent =
-            "Development build · v0.2";
+            "Development build · v0.3";
     });
 
-
-// 3. KAMERA STARTEN
+// 3. KAMERA
 
 document.getElementById("start").onclick =
 async () => {
-
     if (running) return;
 
     try {
@@ -123,7 +119,6 @@ async () => {
         );
 
         running = true;
-
         status.textContent =
             "Camera active - calibrate first";
 
@@ -135,11 +130,12 @@ async () => {
     }
 };
 
-
 // 4. KALIBRIERUNG
 
 document.getElementById("calibrate").onclick =
 () => {
+    tracks.forEach(stop);
+    tracks = [];
     corners = [];
     mode = "calibrate";
 
@@ -150,13 +146,11 @@ document.getElementById("calibrate").onclick =
 document.getElementById("learn").onclick =
 () => {
     mode = "learn";
-
     status.textContent =
         "Tap the center of a colored piece";
 };
 
 canvas.addEventListener("pointerdown", e => {
-
     if (!running) return;
 
     const r = canvas.getBoundingClientRect();
@@ -216,17 +210,14 @@ canvas.addEventListener("pointerdown", e => {
     }
 });
 
-
 // 5. ERKENNUNGSBEREICH
 
 function inside(x,y) {
-
     if (corners.length !== 4) return false;
 
     let yes = false;
 
     for (let i=0,j=3; i<4; j=i++) {
-
         const a = corners[i];
         const b = corners[j];
 
@@ -242,49 +233,146 @@ function inside(x,y) {
     return yes;
 }
 
+// 6. MUSIKALISCHE POSITION
 
-// 6. AUDIO
+function musicalPosition(t) {
+
+    const left = Math.min(
+        ...corners.map(p => p.x)
+    );
+
+    const right = Math.max(
+        ...corners.map(p => p.x)
+    );
+
+    const top = Math.min(
+        ...corners.map(p => p.y)
+    );
+
+    const bottom = Math.max(
+        ...corners.map(p => p.y)
+    );
+
+    const x = Math.max(0, Math.min(1,
+        (t.cx-left)/Math.max(1,right-left)
+    ));
+
+    const y = Math.max(0, Math.min(1,
+        1-(t.cy-top)/Math.max(1,bottom-top)
+    ));
+
+    const scale = [
+        130.81, 146.83, 164.81,
+        196, 220, 261.63,
+        293.66, 329.63, 392
+    ];
+
+    const note = Math.round(
+        y*(scale.length-1)
+    );
+
+    return {
+        frequency: scale[note],
+        movement: x
+    };
+}
+
+// 7. AUDIO
 
 function stop(t) {
 
     if (!t.voice) return;
 
-    let {o,g} = t.voice;
+    const {o, o2, g} = t.voice;
+    const now = audio.currentTime;
 
     g.gain.setTargetAtTime(
-        0, audio.currentTime, 0.15
+        0, now, 0.25
     );
 
-    o.stop(audio.currentTime+0.8);
+    o.stop(now + 1.5);
+    o2.stop(now + 1.5);
+
+    o.onended = () => g.disconnect();
 
     t.voice = null;
 }
 
 function sound(t) {
 
-    if (!enabled || t.voice) return;
+    if (!enabled || corners.length !== 4) {
+        return;
+    }
 
-    let o = audio.createOscillator();
-    let g = audio.createGain();
+    const pos = musicalPosition(t);
+    const now = audio.currentTime;
+
+    // Bestehenden Klang verändern
+
+    if (t.voice) {
+
+        t.voice.o.frequency.setTargetAtTime(
+            pos.frequency, now, 0.4
+        );
+
+        t.voice.o2.frequency.setTargetAtTime(
+            pos.frequency * 2, now, 0.4
+        );
+
+        t.voice.texture.gain.setTargetAtTime(
+            0.015 + pos.movement * 0.08,
+            now, 0.5
+        );
+
+        t.voice.filter.frequency.setTargetAtTime(
+            350 + pos.movement * 1800,
+            now, 0.5
+        );
+
+        return;
+    }
+
+    // Neuen Klang erzeugen
+
+    const o = audio.createOscillator();
+    const o2 = audio.createOscillator();
+    const g = audio.createGain();
+    const texture = audio.createGain();
+    const filter = audio.createBiquadFilter();
 
     o.type = "sine";
+    o2.type = "triangle";
 
-    o.frequency.value = [
-        130.81,164.81,196,
-        261.63,329.63,392
-    ][t.color%6];
+    o.frequency.value = pos.frequency;
+    o2.frequency.value = pos.frequency * 2;
+
+    filter.type = "lowpass";
+
+    filter.frequency.value =
+        350 + pos.movement * 1800;
 
     g.gain.value = 0;
 
-    o.connect(g);
+    texture.gain.value =
+        0.015 + pos.movement * 0.08;
+
+    o.connect(filter);
+    o2.connect(texture);
+    texture.connect(filter);
+
+    filter.connect(g);
     g.connect(master);
+
     o.start();
+    o2.start();
 
     g.gain.setTargetAtTime(
-        0.09, audio.currentTime, 0.25
+        0.08, now, 0.6
     );
 
-    t.voice = {o,g};
+    t.voice = {
+        o, o2, g, texture, filter
+    };
 }
 
 document.getElementById("audio").onclick =
@@ -292,6 +380,7 @@ async () => {
 
     try {
         if (!audio) {
+
             audio = new (
                 window.AudioContext ||
                 window.webkitAudioContext
@@ -303,7 +392,11 @@ async () => {
                 document.getElementById("volume").value
             );
 
-            master.connect(audio.destination);
+            const compressor =
+                audio.createDynamicsCompressor();
+
+            master.connect(compressor);
+            compressor.connect(audio.destination);
         }
 
         await audio.resume();
@@ -325,12 +418,15 @@ async () => {
 document.getElementById("volume").oninput =
 e => {
     if (master) {
-        master.gain.value = Number(e.target.value);
+        master.gain.setTargetAtTime(
+            Number(e.target.value),
+            audio.currentTime,
+            0.1
+        );
     }
 };
 
-
-// 7. EINZELNE OBJEKTE ERKENNEN
+// 8. OBJEKTERKENNUNG
 
 function detect() {
 
@@ -344,7 +440,6 @@ function detect() {
 
     const mask = new Uint16Array(W*H);
     const seen = new Uint8Array(W*H);
-
     const out = [];
 
     if (corners.length !== 4 || !colors.length) {
@@ -450,8 +545,7 @@ function detect() {
     return out;
 }
 
-
-// 8. OBJEKTE VERFOLGEN
+// 9. OBJEKTE VERFOLGEN
 
 function update(now) {
 
@@ -514,6 +608,22 @@ function update(now) {
     document.getElementById("count")
         .textContent=active.length;
 
+    // Lautstärke ausgleichen
+
+    if (master && enabled) {
+
+        const volume = Number(
+            document.getElementById("volume").value
+        );
+
+        master.gain.setTargetAtTime(
+            volume / Math.sqrt(
+                Math.max(1,active.length)
+            ),
+            audio.currentTime,
+            0.5
+        );
+    }
 
     // Kalibrierung zeichnen
 
@@ -537,7 +647,6 @@ function update(now) {
         ctx.fillText(i+1,p.x+7,p.y);
     });
 
-
     // Erkannte Objekte zeichnen
 
     for (const t of active) {
@@ -553,17 +662,27 @@ function update(now) {
             Math.max(12,t.y-5)
         );
 
-        ctx.fillText(
-            Math.round(t.cx)+","+
-            Math.round(t.cy),
-            t.x,
-            t.y+t.h+12
-        );
+        if (corners.length===4) {
+
+            const pos=musicalPosition(t);
+
+            ctx.fillText(
+                Math.round(pos.frequency)+" Hz",
+                t.x,
+                t.y+t.h+12
+            );
+
+            ctx.fillText(
+                "Texture: "+
+                Math.round(pos.movement*100)+"%",
+                t.x,
+                t.y+t.h+25
+            );
+        }
     }
 }
 
-
-// 9. RESET
+// 10. RESET
 
 document.getElementById("reset").onclick =
 () => {
