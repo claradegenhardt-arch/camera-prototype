@@ -4,32 +4,106 @@ const canvas = document.getElementById("canvas");
 const ctx = canvas.getContext("2d", {
     willReadFrequently: true
 });
-
 const status = document.getElementById("status");
 
 let running = false;
 let mode = "";
 let corners = [];
 let colors = [];
+let tracks = [];
+let audio, master;
+let enabled = false;
+let last = 0;
+let serial = 0;
 
-let audioContext;
-let master;
-let audioActive = false;
-let voices = [];
+const W = 160;
+const small = document.createElement("canvas");
+const sc = small.getContext("2d", {
+    willReadFrequently: true
+});
 
-const notes = [130.81, 164.81, 196, 261.63, 329.63, 392];
+
+// 1. FARBEN UMWANDELN
+
+function hsv(r, g, b) {
+    r /= 255;
+    g /= 255;
+    b /= 255;
+
+    let v = Math.max(r, g, b);
+    let d = v - Math.min(r, g, b);
+    let h = 0;
+
+    if (d) {
+        h = v === r ? (g-b)/d :
+            v === g ? 2+(b-r)/d :
+            4+(r-g)/d;
+
+        h = (h * 60 + 360) % 360;
+    }
+
+    return [h, v ? d/v : 0, v];
+}
+
+function distance(a, b) {
+    let h = Math.abs(a[0] - b[0]);
+    h = Math.min(h, 360-h);
+
+    if (a[1] < 0.16 && b[1] < 0.16) {
+        return Math.abs(a[2]-b[2])/0.16;
+    }
+
+    return Math.sqrt(
+        (h/19)**2 +
+        ((a[1]-b[1])/0.25)**2 +
+        ((a[2]-b[2])/0.32)**2
+    );
+}
 
 
-// KAMERA STARTEN
+// 2. FARBEN SPEICHERN
 
-document.getElementById("start").onclick = async () => {
+function save() {
+    try {
+        localStorage.setItem(
+            "camera-prototype-colors",
+            JSON.stringify(colors)
+        );
+    } catch(e) {}
+}
+
+try {
+    colors = JSON.parse(
+        localStorage.getItem(
+            "camera-prototype-colors"
+        ) || "[]"
+    );
+} catch(e) {}
+
+document.getElementById("colors").textContent =
+    colors.length;
+
+document.querySelectorAll(".version")
+    .forEach((e,i) => {
+        if(i) e.textContent =
+            "Development build · v0.2";
+    });
+
+
+// 3. KAMERA STARTEN
+
+document.getElementById("start").onclick =
+async () => {
+
     if (running) return;
 
     try {
         video.srcObject =
             await navigator.mediaDevices.getUserMedia({
                 video: {
-                    facingMode: "environment",
+                    facingMode: {
+                        ideal: "environment"
+                    },
                     width: { ideal: 640 }
                 },
                 audio: false
@@ -39,68 +113,103 @@ document.getElementById("start").onclick = async () => {
 
         canvas.width = 480;
         canvas.height = Math.round(
-            480 * video.videoHeight / video.videoWidth
+            480 * video.videoHeight /
+            video.videoWidth
+        );
+
+        small.width = W;
+        small.height = Math.round(
+            W * canvas.height / canvas.width
         );
 
         running = true;
-        status.textContent = "Camera active";
-        update();
 
-    } catch (error) {
-        status.textContent = "Camera error: " + error.message;
+        status.textContent =
+            "Camera active - calibrate first";
+
+        requestAnimationFrame(update);
+
+    } catch(e) {
+        status.textContent =
+            "Camera error: " + e.message;
     }
 };
 
 
-// KALIBRIERUNG
+// 4. KALIBRIERUNG
 
-document.getElementById("calibrate").onclick = () => {
+document.getElementById("calibrate").onclick =
+() => {
     corners = [];
     mode = "calibrate";
-    status.textContent = "Tap the four corners clockwise";
+
+    status.textContent =
+        "Tap top left, top right, bottom right, bottom left";
 };
 
-
-// FARBEN LERNEN
-
-document.getElementById("learn").onclick = () => {
+document.getElementById("learn").onclick =
+() => {
     mode = "learn";
-    status.textContent = "Tap a colored object";
+
+    status.textContent =
+        "Tap the center of a colored piece";
 };
 
-canvas.addEventListener("pointerdown", event => {
+canvas.addEventListener("pointerdown", e => {
+
     if (!running) return;
 
-    const rect = canvas.getBoundingClientRect();
+    const r = canvas.getBoundingClientRect();
 
-    const x = Math.floor(
-        (event.clientX - rect.left) *
-        canvas.width / rect.width
-    );
+    const x = Math.max(0, Math.min(
+        canvas.width-1,
+        Math.floor(
+            (e.clientX-r.left)*canvas.width/r.width
+        )
+    ));
 
-    const y = Math.floor(
-        (event.clientY - rect.top) *
-        canvas.height / rect.height
-    );
+    const y = Math.max(0, Math.min(
+        canvas.height-1,
+        Math.floor(
+            (e.clientY-r.top)*canvas.height/r.height
+        )
+    ));
 
     if (mode === "calibrate") {
-        corners.push({ x, y });
+        corners.push({x,y});
 
         if (corners.length === 4) {
             mode = "";
-            status.textContent = "Calibration complete";
+            status.textContent =
+                "Calibration complete";
         }
-    }
 
-    if (mode === "learn") {
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    } else if (mode === "learn") {
 
-        const pixel = ctx.getImageData(x, y, 1, 1).data;
+        ctx.drawImage(
+            video, 0, 0,
+            canvas.width, canvas.height
+        );
 
-        colors.push([pixel[0], pixel[1], pixel[2]]);
+        const p = ctx.getImageData(
+            Math.max(0, Math.min(canvas.width-7,x-3)),
+            Math.max(0, Math.min(canvas.height-7,y-3)),
+            7, 7
+        ).data;
 
-        document.getElementById("colors").textContent =
-            colors.length;
+        let a = [0,0,0];
+
+        for (let i=0; i<p.length; i+=4) {
+            for (let k=0; k<3; k++) {
+                a[k] += p[i+k]/49;
+            }
+        }
+
+        colors.push(hsv(...a));
+        save();
+
+        document.getElementById("colors")
+            .textContent = colors.length;
 
         mode = "";
         status.textContent = "Color learned";
@@ -108,213 +217,372 @@ canvas.addEventListener("pointerdown", event => {
 });
 
 
-// AUDIO
+// 5. ERKENNUNGSBEREICH
 
-document.getElementById("audio").onclick = async () => {
-    if (!audioContext) {
-        audioContext = new AudioContext();
+function inside(x,y) {
 
-        master = audioContext.createGain();
-        master.gain.value = 0.3;
-        master.connect(audioContext.destination);
-    }
+    if (corners.length !== 4) return false;
 
-    await audioContext.resume();
+    let yes = false;
 
-    audioActive = !audioActive;
+    for (let i=0,j=3; i<4; j=i++) {
 
-    document.getElementById("audio").textContent =
-        audioActive ? "Stop audio" : "Start audio";
-
-    if (!audioActive) stopSounds();
-};
-
-document.getElementById("volume").oninput = event => {
-    if (master) {
-        master.gain.value = Number(event.target.value);
-    }
-};
-
-function playSound(index) {
-    if (!audioActive || voices[index]) return;
-
-    const oscillator = audioContext.createOscillator();
-    const gain = audioContext.createGain();
-
-    oscillator.type = "sine";
-    oscillator.frequency.value = notes[index % notes.length];
-
-    gain.gain.value = 0;
-
-    oscillator.connect(gain);
-    gain.connect(master);
-
-    oscillator.start();
-
-    gain.gain.setTargetAtTime(
-        0.12, audioContext.currentTime, 0.3
-    );
-
-    voices[index] = { oscillator, gain };
-}
-
-function stopSound(index) {
-    const voice = voices[index];
-
-    if (!voice) return;
-
-    voice.gain.gain.setTargetAtTime(
-        0, audioContext.currentTime, 0.2
-    );
-
-    voice.oscillator.stop(audioContext.currentTime + 1);
-
-    voices[index] = null;
-}
-
-function stopSounds() {
-    voices.forEach((voice, index) => stopSound(index));
-}
-
-
-// ERKENNUNGSBEREICH
-
-function inside(x, y) {
-    if (corners.length !== 4) return true;
-
-    let result = false;
-
-    for (let i = 0, j = 3; i < 4; j = i++) {
         const a = corners[i];
         const b = corners[j];
 
         if (
-            ((a.y > y) !== (b.y > y)) &&
-            (x < (b.x - a.x) * (y - a.y) /
-            (b.y - a.y) + a.x)
+            (a.y>y) !== (b.y>y) &&
+            x < (b.x-a.x)*(y-a.y)/
+                (b.y-a.y)+a.x
         ) {
-            result = !result;
+            yes = !yes;
         }
     }
 
-    return result;
+    return yes;
 }
 
 
-// BILDERKENNUNG
+// 6. AUDIO
 
-function update() {
-    if (!running) return;
+function stop(t) {
 
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    if (!t.voice) return;
 
-    const image = ctx.getImageData(
-        0, 0, canvas.width, canvas.height
+    let {o,g} = t.voice;
+
+    g.gain.setTargetAtTime(
+        0, audio.currentTime, 0.15
     );
 
-    const data = image.data;
+    o.stop(audio.currentTime+0.8);
 
-    let detected = 0;
+    t.voice = null;
+}
 
-    colors.forEach((color, index) => {
-        let count = 0;
-        let minX = canvas.width;
-        let minY = canvas.height;
-        let maxX = 0;
-        let maxY = 0;
+function sound(t) {
 
-        for (let y = 0; y < canvas.height; y += 4) {
-            for (let x = 0; x < canvas.width; x += 4) {
+    if (!enabled || t.voice) return;
 
-                if (!inside(x, y)) continue;
+    let o = audio.createOscillator();
+    let g = audio.createGain();
 
-                const i = (y * canvas.width + x) * 4;
+    o.type = "sine";
 
-                const distance = Math.sqrt(
-                    (data[i] - color[0]) ** 2 +
-                    (data[i + 1] - color[1]) ** 2 +
-                    (data[i + 2] - color[2]) ** 2
-                );
+    o.frequency.value = [
+        130.81,164.81,196,
+        261.63,329.63,392
+    ][t.color%6];
 
-                if (distance < 45) {
-                    count++;
+    g.gain.value = 0;
 
-                    minX = Math.min(minX, x);
-                    minY = Math.min(minY, y);
-                    maxX = Math.max(maxX, x);
-                    maxY = Math.max(maxY, y);
+    o.connect(g);
+    g.connect(master);
+    o.start();
+
+    g.gain.setTargetAtTime(
+        0.09, audio.currentTime, 0.25
+    );
+
+    t.voice = {o,g};
+}
+
+document.getElementById("audio").onclick =
+async () => {
+
+    try {
+        if (!audio) {
+            audio = new (
+                window.AudioContext ||
+                window.webkitAudioContext
+            )();
+
+            master = audio.createGain();
+
+            master.gain.value = Number(
+                document.getElementById("volume").value
+            );
+
+            master.connect(audio.destination);
+        }
+
+        await audio.resume();
+
+        enabled = !enabled;
+
+        document.getElementById("audio")
+            .textContent = enabled ?
+                "Stop audio" : "Start audio";
+
+        if (!enabled) tracks.forEach(stop);
+
+    } catch(e) {
+        status.textContent =
+            "Audio error: " + e.message;
+    }
+};
+
+document.getElementById("volume").oninput =
+e => {
+    if (master) {
+        master.gain.value = Number(e.target.value);
+    }
+};
+
+
+// 7. EINZELNE OBJEKTE ERKENNEN
+
+function detect() {
+
+    const H = small.height;
+    const sx = canvas.width/W;
+    const sy = canvas.height/H;
+
+    sc.drawImage(video,0,0,W,H);
+
+    const p = sc.getImageData(0,0,W,H).data;
+
+    const mask = new Uint16Array(W*H);
+    const seen = new Uint8Array(W*H);
+
+    const out = [];
+
+    if (corners.length !== 4 || !colors.length) {
+        return out;
+    }
+
+    for (let y=0; y<H; y++) {
+        for (let x=0; x<W; x++) {
+
+            if (!inside(x*sx,y*sy)) continue;
+
+            let i = y*W+x;
+            let k = i*4;
+
+            let a = hsv(p[k],p[k+1],p[k+2]);
+            let best = 1.15;
+
+            for (let c=0; c<colors.length; c++) {
+
+                let d = distance(a,colors[c]);
+
+                if (d<best) {
+                    best = d;
+                    mask[i] = c+1;
+                }
+            }
+        }
+    }
+
+    for (let i=0; i<mask.length; i++) {
+
+        if (!mask[i] || seen[i]) continue;
+
+        let c = mask[i];
+        let q = [i];
+
+        let minX=W, minY=H;
+        let maxX=0, maxY=0;
+        let sumX=0, sumY=0;
+
+        seen[i] = 1;
+
+        for (let j=0; j<q.length; j++) {
+
+            let k=q[j];
+            let x=k%W;
+            let y=Math.floor(k/W);
+
+            minX=Math.min(minX,x);
+            maxX=Math.max(maxX,x);
+            minY=Math.min(minY,y);
+            maxY=Math.max(maxY,y);
+
+            sumX+=x;
+            sumY+=y;
+
+            for (const n of [
+                x>0 ? k-1 : -1,
+                x<W-1 ? k+1 : -1,
+                y>0 ? k-W : -1,
+                y<H-1 ? k+W : -1
+            ]) {
+                if (
+                    n>=0 &&
+                    !seen[n] &&
+                    mask[n]===c
+                ) {
+                    seen[n]=1;
+                    q.push(n);
                 }
             }
         }
 
-        if (count > 35) {
-            detected++;
+        let w=maxX-minX+1;
+        let h=maxY-minY+1;
 
-            ctx.strokeStyle = "#00ff88";
-            ctx.lineWidth = 2;
-
-            ctx.strokeRect(
-                minX, minY,
-                maxX - minX,
-                maxY - minY
-            );
-
-            ctx.fillStyle = "#00ff88";
-            ctx.font = "12px monospace";
-
-            ctx.fillText(
-                "Color " + (index + 1),
-                minX, Math.max(12, minY - 5)
-            );
-
-            playSound(index);
-
-        } else {
-            stopSound(index);
+        if (q.length<45 || w<5 || h<5) {
+            continue;
         }
-    });
 
-    document.getElementById("count").textContent = detected;
+        let fill=q.length/(w*h);
+        let ratio=Math.max(w/h,h/w);
 
-    // Kalibrierung anzeigen
+        let shape =
+            ratio>2.5 ? "Line?" :
+            fill>0.84 ? "Rectangle?" :
+            fill>0.65 && ratio<1.35 ? "Circle?" :
+            fill<0.58 ? "Triangle / ring?" :
+            "Unknown";
 
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 2;
-
-    if (corners.length > 0) {
-        ctx.beginPath();
-
-        corners.forEach((point, index) => {
-            if (index === 0) ctx.moveTo(point.x, point.y);
-            else ctx.lineTo(point.x, point.y);
+        out.push({
+            color:c-1,
+            x:minX*sx,
+            y:minY*sy,
+            w:w*sx,
+            h:h*sy,
+            cx:sumX/q.length*sx,
+            cy:sumY/q.length*sy,
+            shape
         });
-
-        if (corners.length === 4) ctx.closePath();
-
-        ctx.stroke();
     }
 
-    corners.forEach((point, index) => {
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(point.x - 3, point.y - 3, 6, 6);
-        ctx.fillText(index + 1, point.x + 8, point.y);
-    });
-
-    requestAnimationFrame(update);
+    return out;
 }
 
 
-// RESET
+// 8. OBJEKTE VERFOLGEN
 
-document.getElementById("reset").onclick = () => {
-    corners = [];
-    colors = [];
-    mode = "";
+function update(now) {
 
-    stopSounds();
+    if (!running) return;
 
-    document.getElementById("colors").textContent = "0";
-    document.getElementById("count").textContent = "0";
+    requestAnimationFrame(update);
 
-    status.textContent = "Reset complete";
+    if (now-last<100) return;
+
+    last=now;
+
+    ctx.drawImage(
+        video,0,0,canvas.width,canvas.height
+    );
+
+    const found=detect();
+
+    tracks.forEach(t=>t.used=false);
+
+    for (const d of found) {
+
+        let t=tracks.filter(t=>
+            !t.used &&
+            t.color===d.color &&
+            Math.hypot(
+                t.cx-d.cx,t.cy-d.cy
+            )<65
+        ).sort((a,b)=>
+            Math.hypot(a.cx-d.cx,a.cy-d.cy) -
+            Math.hypot(b.cx-d.cx,b.cy-d.cy)
+        )[0];
+
+        if (!t) {
+            t={id:++serial,hits:0};
+            tracks.push(t);
+        }
+
+        Object.assign(t,d,{
+            used:true,
+            seen:now
+        });
+
+        t.hits++;
+
+        if (t.hits>=3) sound(t);
+    }
+
+    tracks=tracks.filter(t=>{
+
+        if (now-t.seen>500) {
+            stop(t);
+            return false;
+        }
+
+        return true;
+    });
+
+    let active=tracks.filter(t=>t.hits>=3);
+
+    document.getElementById("count")
+        .textContent=active.length;
+
+
+    // Kalibrierung zeichnen
+
+    ctx.strokeStyle="#ffffff";
+    ctx.lineWidth=2;
+    ctx.beginPath();
+
+    corners.forEach((p,i)=>
+        i ? ctx.lineTo(p.x,p.y) :
+            ctx.moveTo(p.x,p.y)
+    );
+
+    if (corners.length===4) ctx.closePath();
+
+    ctx.stroke();
+    ctx.font="12px monospace";
+
+    corners.forEach((p,i)=>{
+        ctx.fillStyle="#ffffff";
+        ctx.fillRect(p.x-3,p.y-3,6,6);
+        ctx.fillText(i+1,p.x+7,p.y);
+    });
+
+
+    // Erkannte Objekte zeichnen
+
+    for (const t of active) {
+
+        ctx.strokeStyle="#00ff88";
+        ctx.fillStyle="#00ff88";
+
+        ctx.strokeRect(t.x,t.y,t.w,t.h);
+
+        ctx.fillText(
+            "#"+t.id+" C"+(t.color+1)+" "+t.shape,
+            t.x,
+            Math.max(12,t.y-5)
+        );
+
+        ctx.fillText(
+            Math.round(t.cx)+","+
+            Math.round(t.cy),
+            t.x,
+            t.y+t.h+12
+        );
+    }
+}
+
+
+// 9. RESET
+
+document.getElementById("reset").onclick =
+() => {
+
+    tracks.forEach(stop);
+
+    tracks=[];
+    corners=[];
+    colors=[];
+
+    save();
+
+    mode="";
+
+    document.getElementById("count")
+        .textContent="0";
+
+    document.getElementById("colors")
+        .textContent="0";
+
+    status.textContent="Reset complete";
 };
