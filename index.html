@@ -1,0 +1,46 @@
+
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0">
+    <title>Camera & Sound Prototype</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+    <h1>Camera & Sound</h1>
+    <p class="version">Prototype 01 — Test version</p>
+
+    <div class="camera">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <div class="controls">
+        <button id="start">Start camera</button>
+        <button id="calibrate">Calibrate</button>
+        <button id="learn">Learn color</button>
+        <button id="reset">Reset</button>
+    </div>
+
+    <div class="status">
+        <p id="status">Camera inactive</p>
+        <p>Detected objects: <span id="count">0</span></p>
+        <p>Learned colors: <span id="colors">0</span></p>
+    </div>
+
+    <button id="audio">Start audio</button>
+
+    <label for="volume">Master volume</label>
+    <input id="volume" type="range"
+           min="0" max="1" step="0.01" value="0.3">
+
+    <p class="version">Development build · v0.1</p>
+
+    <script src="script.js"></script>
+
+</body>
+</html>
